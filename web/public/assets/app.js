@@ -354,16 +354,29 @@ async function jobsPage() {
       ${j.previews.length ? `<div class="previews">${j.previews.map((p) => `<img src="${p}?t=${Date.parse(j.updated_at)}" alt="Seed preview">`).join('')}</div>` : ''}
     </article>`;
   };
+  const waitingCard = (r) => {
+    const ready = r.cameras.filter((c) => c.status === 'ready').length;
+    const cams = r.cameras.map((c) => `Camera ${esc(c.letter)}: ${c.status === 'ready' ? 'uploaded' : `uploading ${c.size ? Math.floor((c.received * 100) / c.size) : 0}%`}`).join(' · ');
+    const missing = Math.max(0, r.expected_cameras - r.cameras.length);
+    return `<article class="card job pending">
+      <div class="job-head"><div><h3>${esc(r.title)}</h3><div class="muted" style="font-size:13px;margin-top:4px">${cams}${missing ? ` · ${missing} camera${missing > 1 ? 's' : ''} not started uploading` : ''} · ${ago(r.created_at)}</div></div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn sm primary" data-maketask="${r.id}" ${ready ? '' : 'disabled'}>Make the task with ${ready} camera${ready === 1 ? '' : 's'}</button></div></div>
+      <div class="msg">The task appears by itself once every camera of the take has uploaded.</div>
+    </article>`;
+  };
   const draw = async () => {
-    const [{ jobs }, { workers }] = await Promise.all([api('jobs'), api('workers')]);
+    const [{ jobs }, { workers }, waitingRes] = await Promise.all([api('jobs'), api('workers'), api('recordings/waiting').catch(() => ({ recordings: [] }))]);
+    const waiting = waitingRes.recordings || [];
     const online = workers.some((w) => w.online);
     const pending = jobs.filter((j) => j.status === 'pending');
     const queue = jobs.filter((j) => j.status !== 'pending');
-    if (!jobs.length) {
+    if (!jobs.length && !waiting.length) {
       box.innerHTML = `<div class="card empty"><h3>The queue is clear</h3><p>Import two phone recordings to start an analysis. Progress shows here, stage by stage.</p><a class="btn primary" href="/app/import" data-link>Import videos</a></div>`;
       return;
     }
     box.innerHTML =
+      (waiting.length ? `<div class="pending-tasks"><h2 class="section-head">Takes waiting for cameras</h2>${waiting.map(waitingCard).join('')}</div>` : '') +
       (pending.length ? `<div class="pending-tasks"><h2 class="section-head">Pending tasks</h2>${pending.map((j) => pendingCard(j, online)).join('')}</div>` : '') +
       (queue.length ? queue.map(jobCard).join('') : (pending.length ? '' : ''));
     box.querySelectorAll('[data-process]').forEach((b) => {
@@ -374,6 +387,13 @@ async function jobsPage() {
       };
     });
     box.querySelectorAll('[data-del]').forEach((b) => { b.onclick = async () => { await api('jobs/' + b.dataset.del, { method: 'DELETE' }); draw(); }; });
+    box.querySelectorAll('[data-maketask]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await api('recordings/' + b.dataset.maketask + '/task', { method: 'POST' }); toast('Task made. Press Process to start it.'); draw(); }
+        catch (err) { toast(err.message, 'error'); b.disabled = false; }
+      };
+    });
   };
   await draw();
   const t = setInterval(() => draw().catch(() => {}), 3000);

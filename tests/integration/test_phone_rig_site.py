@@ -389,3 +389,35 @@ def test_upload_pieces_survive_drops_repeats_and_short_bodies(site: dict[str, ob
     assert put(4096, data[4096:]).json() == {"received": len(data), "status": "ready"}
     stored = Path(str(site["storage"])) / "uploads" / f"{uid}.bin"
     assert stored.read_bytes() == data
+
+
+def test_a_take_name_used_again_makes_a_new_task_and_stuck_takes_are_listed(site: dict[str, object]) -> None:
+    base = str(site["base"])
+    owner = _owner_session(base)
+    tokens = []
+    for name in ("Phone A", "Phone B"):
+        r = owner.post(base + "/api/phones", json={"name": name})
+        tokens.append(json.loads(r.json()["pairing"])["token"])
+
+    def jobs() -> list[dict]:
+        return [j for j in owner.get(base + "/api/jobs").json()["jobs"] if j["status"] == "pending"]
+
+    # The first take under "bout" makes a task.
+    _upload_camera(base, tokens[0], "bout", "A", [0, 33])
+    _upload_camera(base, tokens[1], "bout", "B", [0, 33])
+    assert len(jobs()) == 1
+    # The same name again: a new recording, and a second task.
+    a2 = _upload_camera(base, tokens[0], "bout", "A", [0, 33])
+    assert [r["rec_uid"] for r in owner.get(base + "/api/recordings/waiting").json()["recordings"]] == ["bout~2"]
+    b2 = _upload_camera(base, tokens[1], "bout", "B", [0, 33])
+    assert len(jobs()) == 2
+    assert {jobs()[0]["camera_a"], jobs()[0]["camera_b"]} == {a2, b2} or {jobs()[1]["camera_a"], jobs()[1]["camera_b"]} == {a2, b2}
+    assert owner.get(base + "/api/recordings/waiting").json()["recordings"] == []
+
+    # A take whose other camera never comes is listed, and its task can be made from one camera.
+    _upload_camera(base, tokens[0], "solo", "A", [0, 33])
+    waiting = owner.get(base + "/api/recordings/waiting").json()["recordings"]
+    assert [(w["title"], [c["status"] for c in w["cameras"]]) for w in waiting] == [("Sparring, round 1", ["ready"])]
+    r = owner.post(base + f"/api/recordings/{waiting[0]['id']}/task")
+    assert r.status_code == 200, r.text
+    assert len(jobs()) == 3 and owner.get(base + "/api/recordings/waiting").json()["recordings"] == []

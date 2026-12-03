@@ -257,6 +257,11 @@ async function onMonitorCommand(from, data) {
     if (typeof data.take === 'string' && data.take.trim()) $('#take').value = data.take.trim().slice(0, 60);
     if (!state.recording && /^[A-F]$/.test(data.letter || '')) $('#letter').value = data.letter;
     if (!state.recording) state.rotation = [0, 90, 180, 270].includes(data.rotation) ? data.rotation : 0;
+    // The laptop names the take's recording and says how many cameras it started.
+    if (!state.recording) {
+      state.nextRec = typeof data.rec_uid === 'string' && /^[A-Za-z0-9_.~-]{1,80}$/.test(data.rec_uid)
+        ? { uid: data.rec_uid, expected: Math.max(1, Math.min(6, Number(data.expected) || 2)) } : null;
+    }
     if (!state.recording && data.res) {
       const ok = await applyQuality(data.res, data.fps).catch(() => false);
       if (!ok) { showNote(`This phone cannot record ${data.res}p at ${data.fps} fps.`, 'warn'); sendStatus(true); return; }
@@ -442,7 +447,11 @@ async function startTake() {
   const name = takeName(p);
   const [width, height] = RES[p.res];
   state.clock.lock();
-  state.take = { name, ...p, startAt: state.clock.now(), cameraFps: Math.round(settings.frameRate || p.fps) };
+  state.take = {
+    name, ...p, startAt: state.clock.now(), cameraFps: Math.round(settings.frameRate || p.fps),
+    recUid: state.nextRec?.uid || p.take, expected: state.nextRec?.expected || 2,
+  };
+  state.nextRec = null;
   const worker = new Worker(document.body.dataset.worker, { type: 'module' });
   state.worker = worker;
   worker.onmessage = (e) => onWorker(e.data);
@@ -557,8 +566,8 @@ function finishTake(m) {
   $('#record').disabled = false;
   $('#stats').textContent = `Saved ${m.frames} frames (${(m.size / 1e6).toFixed(1)} MB), stamps: ${m.sidecar.frame_times_source}`;
   state.uploader.add({
-    name: m.name, rec_uid: t.take, letter: t.letter, fps: t.fps, title: t.take,
-    expected_cameras: 2, device: navigator.userAgent.slice(0, 120), size: m.size,
+    name: m.name, rec_uid: t.recUid || t.take, letter: t.letter, fps: t.fps, title: t.take,
+    expected_cameras: t.expected || 2, device: navigator.userAgent.slice(0, 120), size: m.size,
   });
   renderUploads();
   refreshStorage();

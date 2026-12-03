@@ -82,7 +82,8 @@ function addCard(p) {
     if (act === 'unwatch') unwatch(p.session);
     if (act === 'record') {
       const c = cams.get(p.session);
-      send(p.session, { type: 'record', take: $('#take').value.trim(), letter: c?.letter, rotation: c ? viewTurn(c) : 0, ...chosenQuality() });
+      const take = $('#take').value.trim();
+      send(p.session, { type: 'record', take, rec_uid: recordingId(take), expected: 1, letter: c?.letter, rotation: c ? viewTurn(c) : 0, ...chosenQuality() });
     }
     if (act === 'retry') send(p.session, { type: 'retry' });
     if (act === 'rotate') rotateView(p.session);
@@ -248,6 +249,12 @@ function enforce(id, force = false) {
 
 const mb = (b) => (b / 1e6).toFixed(1);
 
+/** A recording id unique to this press of Record: the take name plus the time. */
+function recordingId(take) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
+  return `${take}_${stamp}`.replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 80);
+}
+
 /** Qualities every online camera supports, best first. */
 function commonQualities() {
   const list = [...cams.values()].map((c) => c.status?.supports).filter((x) => Array.isArray(x) && x.length);
@@ -331,7 +338,9 @@ $('#rec').onclick = () => {
   const take = $('#take').value.trim();
   if (!take) { $('#take').focus(); return; }
   const q = chosenQuality();
-  for (const [id, cam] of cams) send(id, { type: 'record', take, letter: cam.letter, rotation: viewTurn(cam), ...q });
+  // One recording per press: its own id, and the number of cameras it waits for.
+  const recUid = recordingId(take);
+  for (const [id, cam] of cams) send(id, { type: 'record', take, rec_uid: recUid, expected: cams.size, letter: cam.letter, rotation: viewTurn(cam), ...q });
   flush();
 };
 $('#stopall').onclick = () => { for (const id of cams.keys()) send(id, { type: 'stop' }); flush(); };

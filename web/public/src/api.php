@@ -391,6 +391,23 @@ function user_api(string $route, string $method): never
     }
 
     // Workers
+    if ($route === 'recordings/waiting' && $method === 'GET') {
+        json_out(['recordings' => waiting_recordings()]);
+    }
+
+    // Make the task now from the cameras that have arrived (one camera is enough).
+    if (preg_match('#^recordings/(\d+)/task$#', $route, $m) && $method === 'POST') {
+        $rec = find('recordings', (int) $m[1]);
+        $cams = db()->prepare("SELECT * FROM recording_cameras WHERE recording_id = ? AND status = 'ready' ORDER BY letter");
+        $cams->execute([$rec['id']]);
+        $cams = $cams->fetchAll();
+        if (!$cams) {
+            fail('No camera of this take has finished uploading yet.');
+        }
+        create_pending_job($rec, $cams);
+        json_out(['ok' => true]);
+    }
+
     // The live monitor on the laptop joins the camera pages' rig link to watch and start takes.
     if ($route === 'monitor/peer' && $method === 'POST') {
         peer_poll(0, 'Monitor', body_json());
@@ -898,11 +915,21 @@ function peer_poll(int $phoneId, string $name, array $in): never
 function find_or_make_recording(string $recUid, array $in): array
 {
     $db = db();
-    $stmt = $db->prepare('SELECT * FROM recordings WHERE rec_uid = ?');
-    $stmt->execute([$recUid]);
-    $rec = $stmt->fetch();
-    if ($rec) {
-        return $rec;
+    // A take name used again after its recording made a task starts a new recording (name~2, ~3),
+    // so a new take never lands inside a finished one.
+    $stmt = $db->prepare(
+        "SELECT * FROM recordings WHERE rec_uid = ? OR (substr(rec_uid, 1, ?) = ? AND substr(rec_uid, ? + 1, 1) = '~')
+         ORDER BY id DESC"
+    );
+    $stmt->execute([$recUid, strlen($recUid), $recUid, strlen($recUid)]);
+    $same = $stmt->fetchAll();
+    foreach ($same as $rec) {
+        if (recording_is_open($rec)) {
+            return $rec;
+        }
+    }
+    if ($same) {
+        $recUid .= '~' . (count($same) + 1);
     }
     $fps = (int) ($in['fps'] ?? 30);
     $fps = in_array($fps, [30, 60], true) ? $fps : 30;
@@ -929,7 +956,7 @@ function complete_recording_for_upload(int $uploadId): void
         return;
     }
     $rec = find('recordings', (int) $recId);
-    if ($rec['status'] !== 'open') {
+    if (!recording_is_open($rec)) {
         return;
     }
     $cams = $db->prepare('SELECT * FROM recording_cameras WHERE recording_id = ? ORDER BY letter');
@@ -940,6 +967,68 @@ function complete_recording_for_upload(int $uploadId): void
         return;
     }
     create_pending_job($rec, array_values($ready));
+}
+
+/** Open: still gathering cameras, or its task was deleted (so its takes can make a new one). */
+function recording_is_open(array $rec): bool
+{
+    if ($rec['status'] === 'open') {
+        return true;
+    }
+    if (empty($rec['job_id'])) {
+        return true;
+    }
+    $stmt = db()->prepare('SELECT 1 FROM jobs WHERE id = ?');
+    $stmt->execute([(int) $rec['job_id']]);
+    return $stmt->fetchColumn() === false;
+}
+
+/**
+ * Recordings whose uploaded takes are in no task: still waiting for a camera, or takes that
+ * arrived after their recording's task was made. The Jobs page lists them with a button to make
+ * the task from what has arrived.
+ */
+function waiting_recordings(): array
+{
+    $db = db();
+    $recs = $db->query('SELECT * FROM recordings ORDER BY id DESC LIMIT 50')->fetchAll();
+    $out = [];
+    foreach ($recs as $rec) {
+        $cams = $db->prepare(
+            'SELECT rc.letter, rc.status, rc.upload_id, u.size, u.received, u.created_at
+             FROM recording_cameras rc LEFT JOIN uploads u ON u.id = rc.upload_id
+             WHERE rc.recording_id = ? ORDER BY rc.letter'
+        );
+        $cams->execute([$rec['id']]);
+        $cams = $cams->fetchAll();
+        if (!$cams) {
+            continue;
+        }
+        $inJob = [];
+        if (!recording_is_open($rec)) {
+            $job = find('jobs', (int) $rec['job_id']);
+            $inJob = array_filter([(int) $job['camera_a'], (int) ($job['camera_b'] ?? 0)]);
+        }
+        $loose = array_filter($cams, fn ($c) => !in_array((int) $c['upload_id'], $inJob, true));
+        if (!$loose) {
+            continue;
+        }
+        $out[] = [
+            'id' => (int) $rec['id'],
+            'title' => $rec['title'],
+            'rec_uid' => $rec['rec_uid'],
+            'fps' => (int) $rec['fps'],
+            'expected_cameras' => (int) $rec['expected_cameras'],
+            'created_at' => $rec['created_at'],
+            'cameras' => array_map(fn ($c) => [
+                'letter' => $c['letter'],
+                'status' => $c['status'],
+                'size' => (int) $c['size'],
+                'received' => (int) $c['received'],
+            ], $cams),
+        ];
+    }
+    return $out;
 }
 
 /** Build the pending job from a recording's ready cameras and email Shem to start the GPU. */
