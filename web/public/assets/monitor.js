@@ -107,6 +107,10 @@ function render(id) {
     el.querySelector('.line').className = 'line ' + (mismatch ? 'bad' : '');
     if (mismatch) el.querySelector('.line').textContent += ` · the camera is not giving ${s.res}p`;
   }
+  if (a.height > a.width) {
+    el.querySelector('.line').className = 'line bad';
+    el.querySelector('.line').textContent += ' · ⚠ Portrait picture: on the phone, tap the yellow landscape button (or turn on auto-rotate) and turn it sideways';
+  }
   const space = el.querySelector('.space');
   if (typeof s.free_bytes === 'number' && s.bitrate) {
     const mins = s.free_bytes / (s.bitrate / 8) / 60;

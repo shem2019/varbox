@@ -38,6 +38,7 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
   /* The laptop runs the rig; the phone shows Record only when its own settings are opened, and
      always shows Stop during a take, so a take can be ended at the phone too. */
   body:not(.recording):not(.local) #record { display: none; }
+  .landscape { width: 100%; padding: 16px; border-radius: 12px; border: 0; background: #f0b43a; color: #12151c; font: 700 17px/1.3 var(--body); }
   .remote { padding: 12px; border-radius: var(--radius); background: #16223a; color: #b9cdf5; font-size: 15px; line-height: 1.4; }
   #local .row { margin-top: 10px; }
   .meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #b2b8c6; }
@@ -67,6 +68,7 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
       <span id="timer">00:00</span>
     </div>
     <div class="meta"><span id="actual"></span><span id="storage"></span></div>
+    <button id="landscape" type="button" hidden class="landscape">Tap here, then turn the phone sideways: locks the camera to landscape</button>
     <div id="remote" class="remote">Controlled from the laptop: open <strong>Live cameras</strong> on the VAR Box dashboard. Mount this phone and leave this page open.</div>
     <button id="record" type="button">Record</button>
     <details id="local">

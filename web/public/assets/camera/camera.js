@@ -282,6 +282,7 @@ function sendStatus(now = false) {
   const status = {
     supports: state.supports || [],
     screen_on: Boolean(state.screenLock && !state.screenLock.released),
+    landscape_locked: Boolean(state.landscapeLocked),
     res: $('#res').value,
     fps: Number($('#fps').value),
     bitrate: BITRATE[`${$('#res').value}-${$('#fps').value}`] || 0,
@@ -560,6 +561,35 @@ function renderUploads(status = state.uploader?.status || {}) {
   }).join('') : '<li class="muted">No takes yet.</li>';
 }
 
+// ------------------------------------------------------------------ landscape
+//
+// The rig films in landscape. Chrome turns the camera picture to match the screen, so a phone
+// held sideways with auto-rotate off records a sideways, portrait picture. The page locks the
+// screen to landscape: the installed app can do it at once; in the browser it needs one tap
+// (fullscreen first). A lock also stops a mid-take rotation from changing the frame size.
+
+const isLandscape = () => (screen.orientation?.type || '').startsWith('landscape') || innerWidth > innerHeight;
+
+async function lockLandscape(fromTap = false) {
+  try {
+    if (fromTap && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    }
+    await screen.orientation.lock('landscape');
+    state.landscapeLocked = true;
+  } catch (err) {
+    state.landscapeLocked = false;
+  }
+  renderLandscape();
+}
+
+function renderLandscape() {
+  $('#landscape').hidden = Boolean(state.landscapeLocked);
+  $('#landscape').textContent = isLandscape()
+    ? 'Tap here to lock the camera to landscape, so the picture stays level if the phone turns'
+    : 'Tap here, then turn the phone sideways: locks the camera to landscape';
+}
+
 // ------------------------------------------------------------------ boot
 
 /** A mounted phone must not lock: that would end a take, pause uploads and drop the feed. */
@@ -592,6 +622,17 @@ async function boot() {
   openCamera().then(detectSupport).catch((err) => showNote('The camera did not open: ' + err.message, 'warn'));
   keepScreenOn();
   setInterval(refreshStorage, 10000);
+  lockLandscape(false);
+  $('#landscape').onclick = () => lockLandscape(true);
+  // The first touch anywhere also tries, since fullscreen needs a tap.
+  document.addEventListener('pointerdown', () => { if (!state.landscapeLocked) lockLandscape(true); }, { once: true });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && !matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches) {
+      state.landscapeLocked = false;
+      renderLandscape();
+    }
+  });
+  screen.orientation?.addEventListener('change', () => { renderLandscape(); renderSettings(); sendStatus(true); });
 
   $('#local').ontoggle = () => document.body.classList.toggle('local', $('#local').open);
   $('#record').onclick = () => (state.recording ? stopTake(false) : startTake().catch((err) => { state.clock?.unlock(); showNote(err.message, 'warn'); }));
