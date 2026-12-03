@@ -67,6 +67,7 @@ function addCard(p) {
     <div class="video"><video playsinline muted autoplay></video><div class="off"></div><span class="rec" hidden></span></div>
     <div class="info"><h3></h3><div class="clock"></div><div class="line"></div><div class="space"></div><div class="up"></div></div>
     <div class="actions">
+      <label class="lt">Camera <select data-act="letter">${'ABCDEF'.split('').map((l) => `<option>${l}</option>`).join('')}</select></label>
       <button data-act="watch">Watch</button>
       <button data-act="unwatch">Stop stream</button>
       <button data-act="record">Record</button>
@@ -78,10 +79,11 @@ function addCard(p) {
     const act = e.target.dataset?.act;
     if (act === 'watch') watch(p.session);
     if (act === 'unwatch') unwatch(p.session);
-    if (act === 'record') send(p.session, { type: 'record', take: $('#take').value.trim(), ...chosenQuality() });
+    if (act === 'record') send(p.session, { type: 'record', take: $('#take').value.trim(), letter: cams.get(p.session)?.letter, ...chosenQuality() });
     if (act === 'retry') send(p.session, { type: 'retry' });
     if (act === 'stop') send(p.session, { type: 'stop' });
   };
+  el.querySelector('[data-act=letter]').onchange = (e) => setLetter(p.session, e.target.value);
   $('#grid').appendChild(el);
   cams.set(p.session, { el, pc: null, status: null, name: p.name, answered: false, askedAt: 0 });
   if (!unwatched.has(p.session)) watch(p.session);
@@ -144,6 +146,58 @@ function render(id) {
   el.querySelector('[data-act=record]').disabled = Boolean(s.recording) || s.can_record === false;
   el.querySelector('[data-act=stop]').disabled = !s.recording || s.stopping;
   el.querySelector('[data-act=retry]').disabled = !s.uploads_pending;
+  const ls = el.querySelector('[data-act=letter]');
+  if (cam.letter && document.activeElement !== ls) ls.value = cam.letter;
+  ls.disabled = Boolean(s.recording);
+}
+
+// ------------------------------------------------------------------ laptop runs the rig
+//
+// The laptop decides each phone's camera letter and the rig's quality. A phone keeps its letter
+// across reconnects (remembered by phone name); a new phone gets the first free letter. Any phone
+// whose letter or quality differs from the laptop's is set again, between takes.
+
+const LETTERS_KEY = 'varbox.monitor.letters';
+const savedLetters = () => { try { return JSON.parse(localStorage.getItem(LETTERS_KEY) || '{}'); } catch (err) { return {}; } };
+
+function setLetter(id, letter) {
+  const cam = cams.get(id);
+  if (!cam) return;
+  cam.letter = letter;
+  localStorage.setItem(LETTERS_KEY, JSON.stringify({ ...savedLetters(), [cam.name]: letter }));
+  // Another phone on the same letter moves to the first free one.
+  for (const [other, c] of cams) {
+    if (other !== id && c.letter === letter) c.letter = freeLetter(other);
+  }
+  for (const [cid] of cams) enforce(cid, true);
+}
+
+function freeLetter(exceptId) {
+  const used = new Set([...cams].filter(([id]) => id !== exceptId).map(([, c]) => c.letter));
+  return 'ABCDEF'.split('').find((l) => !used.has(l)) || 'F';
+}
+
+/** Push the laptop's letter and quality to one phone if it differs (at most every 4 s). */
+function enforce(id, force = false) {
+  const cam = cams.get(id);
+  const s = cam?.status;
+  if (!s || s.recording) return;
+  if (!cam.letter) {
+    const remembered = savedLetters()[cam.name];
+    const want = remembered || s.letter;
+    const taken = [...cams].some(([o, c]) => o !== id && c.letter === want);
+    cam.letter = want && !taken ? want : freeLetter(id);
+  }
+  const now = performance.now();
+  if (!force && now - (cam.enforcedAt || 0) < 4000) return;
+  const q = chosenQuality();
+  let sent = false;
+  if (s.letter !== cam.letter) { send(id, { type: 'letter', letter: cam.letter }); sent = true; }
+  if (q.res && (s.res !== q.res || s.fps !== q.fps) && (s.supports || []).some((o) => o.res === q.res && o.fps.includes(q.fps))) {
+    send(id, { type: 'quality', ...q });
+    sent = true;
+  }
+  if (sent) cam.enforcedAt = now;
 }
 
 const mb = (b) => (b / 1e6).toFixed(1);
@@ -194,8 +248,8 @@ function renderQuality() {
   const off = want && settings.some((x) => x !== want);
   $('#qnote').hidden = !(mixed || off);
   $('#qnote').textContent = mixed
-    ? 'The cameras are set to different qualities. Press Apply to all (Record all also sets them).'
-    : 'The cameras are not on the quality chosen above yet. Press Apply to all, or Record all sets it.';
+    ? 'The cameras are on different qualities; the laptop is setting them to the one chosen above.'
+    : 'The laptop is setting the cameras to the quality chosen above.';
 }
 
 // The phone's bitrates, for the MB-per-minute figures (kept in step with camera.js).
@@ -204,7 +258,11 @@ const BITRATE = {
   '720-60': 8e6, '720-30': 5e6, '480-60': 4e6, '480-30': 2.5e6,
 };
 
-$('#quality').onchange = () => { localStorage.setItem('varbox.monitor.quality', $('#quality').value); renderQuality(); };
+$('#quality').onchange = () => {
+  localStorage.setItem('varbox.monitor.quality', $('#quality').value);
+  renderQuality();
+  for (const id of cams.keys()) enforce(id, true);
+};
 $('#applyq').onclick = () => {
   const q = chosenQuality();
   if (!q.res) return;
@@ -216,7 +274,10 @@ function renderBar() {
   const list = [...cams.values()];
   const any = list.length > 0;
   $('#empty').hidden = any;
-  $('#rec').disabled = !any || list.every((c) => c.status?.recording);
+  const letters = list.map((c) => c.status?.letter).filter(Boolean);
+  const clash = new Set(letters).size < letters.length;
+  $('#rec').disabled = !any || clash || list.every((c) => c.status?.recording);
+  $('#rec').title = clash ? 'Two phones share a camera letter; the laptop is fixing it.' : '';
   $('#stopall').disabled = !list.some((c) => c.status?.recording && !c.status?.stopping);
 }
 
@@ -224,7 +285,7 @@ $('#rec').onclick = () => {
   const take = $('#take').value.trim();
   if (!take) { $('#take').focus(); return; }
   const q = chosenQuality();
-  for (const id of cams.keys()) send(id, { type: 'record', take, ...q });
+  for (const [id, cam] of cams) send(id, { type: 'record', take, letter: cam.letter, ...q });
   flush();
 };
 $('#stopall').onclick = () => { for (const id of cams.keys()) send(id, { type: 'stop' }); flush(); };
@@ -273,8 +334,9 @@ async function poll() {
       if (cam.pc && !cam.answered && performance.now() - cam.askedAt > 12000) watch(id);
       render(id);
     }
-    renderBar();
     renderQuality();
+    for (const id of cams.keys()) enforce(id);
+    renderBar();
   } catch (err) {
     outbox.unshift(...signals);
     $('#net').textContent = 'Cannot reach VAR Box. Retrying…';

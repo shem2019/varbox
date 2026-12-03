@@ -203,7 +203,8 @@ export class RigClock {
 
   async onSignal(from, data) {
     if (!data || typeof data !== 'object') return;
-    if (this.onCommand && ['watch', 'unwatch', 'record', 'stop', 'hello'].includes(data.type)) {
+    // Everything but the clock link's own offer and answer is a command from the laptop monitor.
+    if (this.onCommand && data.type !== 'offer' && data.type !== 'answer') {
       await this.onCommand(from, data);
       return;
     }

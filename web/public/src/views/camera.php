@@ -35,6 +35,11 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
   #record { width: 100%; font: 800 26px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; padding: 20px; border-radius: 14px; border: 0; background: #f0566a; color: #fff; }
   #record:disabled { opacity: .5; }
   body.recording #record { background: #eceef3; color: #12151c; }
+  /* The laptop runs the rig; the phone shows Record only when its own settings are opened, and
+     always shows Stop during a take, so a take can be ended at the phone too. */
+  body:not(.recording):not(.local) #record { display: none; }
+  .remote { padding: 12px; border-radius: var(--radius); background: #16223a; color: #b9cdf5; font-size: 15px; line-height: 1.4; }
+  #local .row { margin-top: 10px; }
   .meta { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #b2b8c6; }
   .note { padding: 10px 12px; border-radius: var(--radius); background: #1f232c; font-size: 14px; }
   .note.warn { background: #3a2a0c; color: #f0b43a; }
@@ -62,6 +67,10 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
       <span id="timer">00:00</span>
     </div>
     <div class="meta"><span id="actual"></span><span id="storage"></span></div>
+    <div id="remote" class="remote">Controlled from the laptop: open <strong>Live cameras</strong> on the VAR Box dashboard. Mount this phone and leave this page open.</div>
+    <button id="record" type="button">Record</button>
+    <details id="local">
+    <summary>Settings on this phone (only if the laptop is unavailable)</summary>
     <div class="row">
       <label>Camera
         <select id="letter"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option></select>
@@ -76,7 +85,7 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
         <select id="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select>
       </label>
     </div>
-    <button id="record" type="button">Record</button>
+    </details>
     <div class="meta"><span id="stats"></span></div>
     <h2>Takes on this phone</h2>
     <ul id="uploads"></ul>

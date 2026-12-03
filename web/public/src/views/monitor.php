@@ -45,6 +45,8 @@
   .info .good { color: #3fca84; } .info .bad { color: #f0b43a; }
   .actions { display: flex; gap: 8px; padding: 0 12px 12px; flex-wrap: wrap; }
   .actions button { font-size: 14px; padding: 9px 12px; }
+  .actions .lt { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #b2b8c6; }
+  .actions .lt select { background: #1f232c; color: #eceef3; border: 1px solid #2a2f3a; border-radius: 8px; padding: 8px; font: 700 15px var(--body); }
   .empty { background: #171a21; border-radius: var(--radius); padding: 28px; color: #b2b8c6; line-height: 1.5; }
   #net { font-size: 13px; color: #848b9b; }
 </style>
@@ -59,10 +61,10 @@
       <label>Take (every camera records under this name)
         <input id="take" autocapitalize="none" spellcheck="false" maxlength="60">
       </label>
-      <label>Quality (every camera supports these)
+      <label>Quality for every camera (only what all of them support)
         <select id="quality"><option value="">Waiting for cameras…</option></select>
       </label>
-      <button id="applyq" type="button" disabled>Apply to all</button>
+      <button id="applyq" type="button" disabled>Apply again</button>
       <button id="rec" type="button" disabled>Record all</button>
       <button id="stopall" type="button" disabled>Stop all</button>
       <button id="watchall" type="button">Watch all</button>

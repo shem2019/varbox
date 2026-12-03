@@ -64,7 +64,9 @@ async function detectSupport() {
     if (long ? long < w || short < h : Number(res) > 1080) continue;
     const fps = [];
     for (const f of [30, 60]) {
-      if (f > maxFps + 0.5) continue;
+      // 30 fps is always offered (a camera that tops out lower records what it gives); 60 only
+      // where the camera reaches it.
+      if (f === 60 && maxFps < 59.5) continue;
       let ok = !('VideoEncoder' in window);
       for (const codec of CODECS) {
         if (ok) break;
@@ -243,10 +245,16 @@ async function onMonitorCommand(from, data) {
     const ok = await applyQuality(data.res, data.fps).catch(() => false);
     if (!ok && !state.recording) showNote(`This phone cannot record ${data.res}p at ${data.fps} fps.`, 'warn');
     await reconnectWatchers();
+  } else if (data.type === 'letter') {
+    if (!state.recording && /^[A-F]$/.test(data.letter || '')) {
+      $('#letter').value = data.letter;
+      save(PREFS_KEY, prefs());
+    }
   } else if (data.type === 'retry') {
     state.uploader?.retryNow();
   } else if (data.type === 'record') {
     if (typeof data.take === 'string' && data.take.trim()) $('#take').value = data.take.trim().slice(0, 60);
+    if (!state.recording && /^[A-F]$/.test(data.letter || '')) $('#letter').value = data.letter;
     if (!state.recording && data.res) {
       const ok = await applyQuality(data.res, data.fps).catch(() => false);
       if (!ok) { showNote(`This phone cannot record ${data.res}p at ${data.fps} fps.`, 'warn'); sendStatus(true); return; }
@@ -585,6 +593,7 @@ async function boot() {
   keepScreenOn();
   setInterval(refreshStorage, 10000);
 
+  $('#local').ontoggle = () => document.body.classList.toggle('local', $('#local').open);
   $('#record').onclick = () => (state.recording ? stopTake(false) : startTake().catch((err) => { state.clock?.unlock(); showNote(err.message, 'warn'); }));
   for (const id of ['#res', '#fps']) {
     $(id).onchange = () => {
