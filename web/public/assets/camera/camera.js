@@ -41,8 +41,70 @@ function prefs() {
   };
 }
 
-const RES = { '1080': [1920, 1080], '720': [1280, 720] };
-const BITRATE = { '1080-60': 16e6, '1080-30': 10e6, '720-60': 8e6, '720-30': 5e6 };
+const RES = { '2160': [3840, 2160], '1440': [2560, 1440], '1080': [1920, 1080], '720': [1280, 720], '480': [854, 480] };
+const BITRATE = {
+  '2160-60': 50e6, '2160-30': 35e6, '1440-60': 24e6, '1440-30': 16e6, '1080-60': 16e6, '1080-30': 10e6,
+  '720-60': 8e6, '720-30': 5e6, '480-60': 4e6, '480-30': 2.5e6,
+};
+const CODECS = ['avc1.640033', 'avc1.64002A', 'avc1.640028', 'avc1.4D4028', 'avc1.42E028', 'avc1.42E01F'];
+
+/**
+ * The qualities this phone can record: the camera must deliver the size and frame rate, and the
+ * phone's H.264 encoder must accept them. The laptop offers only what every camera supports.
+ */
+async function detectSupport() {
+  const track = state.stream?.getVideoTracks()[0];
+  const caps = typeof track?.getCapabilities === 'function' ? track.getCapabilities() : {};
+  const long = Math.max(caps.width?.max || 0, caps.height?.max || 0);
+  const short = Math.min(caps.width?.max || 0, caps.height?.max || 0);
+  const maxFps = caps.frameRate?.max || 30;
+  const out = [];
+  for (const res of Object.keys(RES).sort((a, b) => b - a)) {
+    const [w, h] = RES[res];
+    if (long ? long < w || short < h : Number(res) > 1080) continue;
+    const fps = [];
+    for (const f of [30, 60]) {
+      if (f > maxFps + 0.5) continue;
+      let ok = !('VideoEncoder' in window);
+      for (const codec of CODECS) {
+        if (ok) break;
+        try { ok = (await VideoEncoder.isConfigSupported({ codec, width: w, height: h, bitrate: BITRATE[`${res}-${f}`], framerate: f })).supported; } catch (err) { /* next */ }
+      }
+      if (ok) fps.push(f);
+    }
+    if (fps.length) out.push({ res, fps });
+  }
+  state.supports = out.length ? out : [{ res: '720', fps: [30] }];
+  fillQualityMenus();
+}
+
+/** Rebuild the Quality and Frame rate menus from what this phone supports, keeping the choice. */
+function fillQualityMenus() {
+  const list = state.supports || [];
+  const resSel = $('#res');
+  const fpsSel = $('#fps');
+  const keepRes = resSel.value;
+  resSel.innerHTML = list.map((q) => `<option value="${q.res}">${q.res}p</option>`).join('');
+  resSel.value = list.some((q) => q.res === keepRes) ? keepRes : (list.find((q) => Number(q.res) <= 1080) || list[0]).res;
+  const fpsList = (list.find((q) => q.res === resSel.value) || { fps: [30] }).fps;
+  const keepFps = fpsSel.value;
+  fpsSel.innerHTML = fpsList.map((f) => `<option value="${f}">${f} fps</option>`).join('');
+  fpsSel.value = fpsList.includes(Number(keepFps)) ? keepFps : String(fpsList[0]);
+}
+
+/** Switch quality (from this page or the laptop); reopens the camera between takes only. */
+async function applyQuality(res, fps) {
+  if (state.recording) return false;
+  const q = (state.supports || []).find((x) => x.res === String(res));
+  if (!q || !q.fps.includes(Number(fps))) return false;
+  if ($('#res').value === String(res) && $('#fps').value === String(fps) && state.stream) return true;
+  $('#res').value = String(res);
+  fillQualityMenus();
+  $('#fps').value = String(fps);
+  save(PREFS_KEY, prefs());
+  await openCamera();
+  return true;
+}
 
 /** Which route this browser has for per-frame capture times, best first. */
 function captureRoute() {
@@ -113,7 +175,7 @@ function renderClock() {
   const el = $('#sync');
   const c = state.clock;
   if (!c || !c.ready) { el.textContent = 'Measuring the clock…'; el.className = 'sync'; return; }
-  const others = c.peers.filter((p) => p.session !== c.session).length;
+  const others = c.cameras.filter((p) => p.session !== c.session).length;
   const halfFrame = 500 / prefs().fps;
   const u = c.uncertainty;
   let text;
@@ -132,11 +194,124 @@ function renderClock() {
   el.className = 'sync ' + (good ? 'good' : 'bad');
 }
 
+// ------------------------------------------------------------------ laptop monitor
+//
+// The dashboard's /monitor page joins the rig link from a laptop. It asks each camera for a live
+// feed (a small WebRTC video stream over the local network), and starts and stops takes, so a
+// phone mounted high up never needs touching. Each camera reports its state back every 2 s.
+
+const watchers = new Map(); // monitor session → RTCPeerConnection
+let lastStatus = 0;
+
+async function onMonitorCommand(from, data) {
+  if (data.type === 'watch' && typeof data.sdp === 'string') {
+    watchers.get(from)?.close();
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    watchers.set(from, pc);
+    pc.onconnectionstatechange = () => {
+      if (['failed', 'closed'].includes(pc.connectionState) && watchers.get(from) === pc) watchers.delete(from);
+    };
+    if (!state.stream) await openCamera();
+    const track = state.stream.getVideoTracks()[0];
+    await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+    const tr = pc.getTransceivers().find((t) => t.receiver.track?.kind === 'video');
+    if (tr) { tr.direction = 'sendonly'; await tr.sender.replaceTrack(track); } else pc.addTrack(track, state.stream);
+    await pc.setLocalDescription(await pc.createAnswer());
+    // Keep the feed light, so the phone's encoder stays free for the recording.
+    const sender = pc.getSenders().find((x) => x.track?.kind === 'video');
+    if (sender) {
+      const params = sender.getParameters();
+      params.encodings = params.encodings?.length ? params.encodings : [{}];
+      const h = track.getSettings().height || 720;
+      params.encodings[0].scaleResolutionDownBy = Math.max(1, h / 360);
+      params.encodings[0].maxBitrate = 600000;
+      params.encodings[0].maxFramerate = 15;
+      sender.setParameters(params).catch(() => {});
+    }
+    await new Promise((resolve) => {
+      if (pc.iceGatheringState === 'complete') return resolve();
+      pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') resolve(); });
+      setTimeout(resolve, 3000);
+    });
+    state.clock.send(from, { type: 'watching', sdp: pc.localDescription.sdp });
+    showNote('The laptop is watching this camera.');
+  } else if (data.type === 'unwatch') {
+    watchers.get(from)?.close();
+    watchers.delete(from);
+    if (!watchers.size) showNote('');
+  } else if (data.type === 'quality') {
+    const ok = await applyQuality(data.res, data.fps).catch(() => false);
+    if (!ok && !state.recording) showNote(`This phone cannot record ${data.res}p at ${data.fps} fps.`, 'warn');
+    await reconnectWatchers();
+  } else if (data.type === 'retry') {
+    state.uploader?.retryNow();
+  } else if (data.type === 'record') {
+    if (typeof data.take === 'string' && data.take.trim()) $('#take').value = data.take.trim().slice(0, 60);
+    if (!state.recording && data.res) {
+      const ok = await applyQuality(data.res, data.fps).catch(() => false);
+      if (!ok) { showNote(`This phone cannot record ${data.res}p at ${data.fps} fps.`, 'warn'); sendStatus(true); return; }
+      await reconnectWatchers();
+    }
+    if (!state.recording) await startTake().catch((err) => { state.clock?.unlock(); showNote(err.message, 'warn'); });
+  } else if (data.type === 'stop') {
+    stopTake(false);
+  }
+  sendStatus(true);
+}
+
+function sendStatus(now = false) {
+  const c = state.clock;
+  if (!c || !c.monitors.length) return;
+  if (!now && performance.now() - lastStatus < 2000) return;
+  lastStatus = performance.now();
+  const q = state.uploader?.queue || [];
+  const st = state.uploader?.status || {};
+  const pending = q.filter((e) => !e.done);
+  const up = pending.map((e) => st[e.name]).find((x) => x && x.state === 'uploading');
+  const track = state.stream?.getVideoTracks()[0];
+  const actual = track ? track.getSettings() : {};
+  const status = {
+    supports: state.supports || [],
+    res: $('#res').value,
+    fps: Number($('#fps').value),
+    bitrate: BITRATE[`${$('#res').value}-${$('#fps').value}`] || 0,
+    actual: { width: actual.width || 0, height: actual.height || 0, fps: Math.round(actual.frameRate || 0) },
+    free_bytes: state.freeBytes ?? null,
+    uploads: q.slice(-4).map((e) => {
+      const x = st[e.name] || {};
+      return {
+        name: e.name, size: e.size, done: Boolean(e.done), error: e.error || x.error || null,
+        state: e.done ? (e.error ? 'failed' : 'uploaded') : x.state || 'queued',
+        sent: e.done ? e.size : x.sent || 0, rate: x.rate || 0, attempt: x.attempt || 0, retry_at: x.retry_at || null,
+      };
+    }),
+    type: 'status',
+    name: state.phone?.name || '',
+    letter: $('#letter').value,
+    take: $('#take').value.trim(),
+    recording: state.recording,
+    stopping: state.stopping,
+    elapsed: state.recording ? Math.floor((performance.now() - state.started) / 1000) : 0,
+    stats: $('#stats').textContent,
+    clock: $('#sync').textContent,
+    clock_good: $('#sync').classList.contains('good'),
+    settings: $('#actual').textContent,
+    storage: $('#storage').textContent,
+    uploads_pending: pending.length,
+    upload_pct: up ? up.pct || 0 : null,
+    uploads_done: q.filter((e) => e.done && !e.error).length,
+    can_record: captureRoute() !== null,
+  };
+  for (const m of c.monitors) c.send(m.session, status);
+}
+
 function startClock() {
   state.clock = new RigClock(state.token);
+  state.clock.onCommand = onMonitorCommand;
   state.clock.onChange((m) => {
     renderClock();
     if (m) state.worker?.postMessage({ type: 'clock', measurement: m });
+    else sendStatus();
   });
   renderClock();
   state.clock.start().catch(() => {
@@ -161,6 +336,24 @@ async function openCamera() {
   video.srcObject = state.stream;
   await video.play().catch(() => {});
   renderSettings();
+  await reconnectWatchers();
+}
+
+/** Point every live feed to the laptop at the current camera track (after a quality change). */
+async function reconnectWatchers() {
+  const track = state.stream?.getVideoTracks()[0];
+  if (!track) return;
+  for (const pc of watchers.values()) {
+    const sender = pc.getSenders().find((x) => x.track?.kind === 'video' || x.track === null);
+    if (sender && sender.track !== track) {
+      await sender.replaceTrack(track).catch(() => {});
+      const params = sender.getParameters();
+      if (params.encodings?.length) {
+        params.encodings[0].scaleResolutionDownBy = Math.max(1, (track.getSettings().height || 720) / 360);
+        sender.setParameters(params).catch(() => {});
+      }
+    }
+  }
 }
 
 /** Lock exposure, focus and white balance where the camera allows it; return what held. */
@@ -336,21 +529,34 @@ function tick() {
 async function refreshStorage() {
   try {
     const { quota, usage } = await navigator.storage.estimate();
-    $('#storage').textContent = `${((quota - usage) / 1e9).toFixed(1)} GB free for takes`;
+    const free = quota - usage;
+    state.freeBytes = free;
+    $('#storage').textContent = free < 1e9 ? `${Math.round(free / 1e6)} MB free for takes` : `${(free / 1e9).toFixed(1)} GB free for takes`;
   } catch (err) { $('#storage').textContent = ''; }
 }
 
 function renderUploads(status = state.uploader?.status || {}) {
   const q = state.uploader?.queue || [];
   const recent = q.slice(-6).reverse();
+  const mb = (b) => (b / 1e6).toFixed(1);
   $('#uploads').innerHTML = recent.length ? recent.map((e) => {
     const s = status[e.name] || {};
-    const label = e.done ? (e.error ? 'Failed: ' + e.error : 'Uploaded') : s.state === 'uploading' ? `Uploading ${s.pct || 0}%` : s.error || 'Waiting to upload';
+    let label;
+    if (e.done) label = e.error ? 'Failed: ' + e.error : 'Uploaded ✓';
+    else if (s.state === 'uploading') label = `${s.pct || 0}% · ${mb(s.sent || 0)} of ${mb(e.size)} MB${s.rate ? ` · ${(s.rate * 8 / 1e6).toFixed(1)} Mbit/s` : ''}`;
+    else if (s.state === 'waiting') label = `${s.error || 'Waiting'} · retrying${s.retry_at ? ' in ' + Math.max(0, Math.round((s.retry_at - Date.now()) / 1000)) + ' s' : ''}`;
+    else label = s.state === 'connecting' ? 'Connecting…' : 'Waiting to upload';
     return `<li><span class="mono">${e.name}</span><span>${label}</span></li>`;
   }).join('') : '<li class="muted">No takes yet.</li>';
 }
 
 // ------------------------------------------------------------------ boot
+
+/** A mounted phone must not lock: that would end a take, pause uploads and drop the feed. */
+async function keepScreenOn() {
+  if (state.screenLock && !state.screenLock.released) return;
+  try { state.screenLock = await navigator.wakeLock?.request('screen'); } catch (err) { state.screenLock = null; }
+}
 
 async function boot() {
   const p = load(PREFS_KEY, null);
@@ -369,16 +575,44 @@ async function boot() {
   state.uploader.run();
   refreshStorage();
   startClock();
-  openCamera().catch((err) => showNote('The camera did not open: ' + err.message, 'warn'));
+  openCamera().then(detectSupport).catch((err) => showNote('The camera did not open: ' + err.message, 'warn'));
+  keepScreenOn();
+  setInterval(refreshStorage, 10000);
 
   $('#record').onclick = () => (state.recording ? stopTake(false) : startTake().catch((err) => { state.clock?.unlock(); showNote(err.message, 'warn'); }));
   for (const id of ['#res', '#fps']) {
-    $(id).onchange = () => { if (!state.recording) openCamera().catch(() => {}); renderClock(); };
+    $(id).onchange = () => {
+      if (id === '#res') fillQualityMenus();
+      save(PREFS_KEY, prefs());
+      if (!state.recording) openCamera().catch(() => {});
+      renderClock();
+    };
   }
   // A phone that leaves the page stops recording; close the file cleanly and mark it.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && state.recording) stopTake(true);
+    if (!document.hidden) keepScreenOn();
   });
 }
+
+// Chrome offers to install the camera page as an app (under 1 MB, no app store). The installed app
+// shares this page's storage, so it opens already paired.
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  $('#install').hidden = false;
+});
+$('#install').onclick = async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice.catch(() => null);
+  installPrompt = null;
+  $('#install').hidden = true;
+};
+window.addEventListener('appinstalled', () => {
+  $('#install').hidden = true;
+  showNote('Installed. Open VAR Box Camera from the home screen; it is already paired.');
+});
 
 boot();

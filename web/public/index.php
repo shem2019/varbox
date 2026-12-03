@@ -48,11 +48,12 @@ $view = match (true) {
     $path === '/privacy' => 'privacy',
     $path === '/camera' => 'camera',
     $path === '/sync-flash' => 'sync_flash',
+    $path === '/monitor' => 'monitor',
     $path === '/app' || str_starts_with($path, '/app/') => 'app',
     default => '404',
 };
 
-if ($view === 'app') {
+if ($view === 'app' || $view === 'monitor') {
     require_user(false);
 }
 if ($view === 'login' && current_user() !== null) {

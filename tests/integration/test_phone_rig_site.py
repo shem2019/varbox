@@ -319,3 +319,72 @@ def test_rig_link_drops_a_page_unseen_for_fifteen_seconds(site: dict[str, object
         db.execute("UPDATE peer_sessions SET seen_at = seen_at - 20, joined_at = joined_at - 20")
     out = requests.post(base + "/api/phone/peer", headers=phone, json={"session": b}).json()
     assert out["reference"] == b and [p["session"] for p in out["peers"]] == [b]
+
+
+def test_laptop_monitor_joins_the_rig_link_without_taking_the_clock(site: dict[str, object]) -> None:
+    base = str(site["base"])
+    owner = _owner_session(base)
+    r = owner.post(base + "/api/phones", json={"name": "Phone A"})
+    token = json.loads(r.json()["pairing"])["token"]
+    phone = {"Authorization": f"Bearer {token}"}
+    mon, a = "d" * 32, "a" * 32
+
+    # The monitor joins first, yet the first camera page is still the clock reference.
+    r = owner.post(base + "/api/monitor/peer", json={"session": mon})
+    assert r.status_code == 200, r.text
+    assert r.json()["peers"][0]["monitor"] is True
+    out = requests.post(base + "/api/phone/peer", headers=phone, json={"session": a}).json()
+    assert out["reference"] == a
+    assert {p["session"]: p["monitor"] for p in out["peers"]} == {mon: True, a: False}
+
+    # Record and watch commands reach the phone; its status and answer reach the monitor.
+    owner.post(base + "/api/monitor/peer", json={"session": mon, "signals": [
+        {"to": a, "data": {"type": "watch", "sdp": "v=0"}},
+        {"to": a, "data": {"type": "record", "take": "bout1"}},
+    ]})
+    out = requests.post(base + "/api/phone/peer", headers=phone, json={"session": a, "signals": [
+        {"to": mon, "data": {"type": "watching", "sdp": "v=0"}},
+    ]}).json()
+    assert [m["data"]["type"] for m in out["inbox"]] == ["watch", "record"]
+    got = owner.post(base + "/api/monitor/peer", json={"session": mon}).json()
+    assert got["inbox"] == [{"from": a, "data": {"type": "watching", "sdp": "v=0"}}]
+
+    # Signed-out or header-less calls are refused.
+    assert requests.post(base + "/api/monitor/peer", json={"session": mon}).status_code == 401
+    bare = requests.Session()
+    bare.cookies = owner.cookies
+    assert bare.post(base + "/api/monitor/peer", json={"session": mon}).status_code == 403
+    assert owner.get(base + "/monitor").status_code == 200
+    assert requests.get(base + "/monitor", allow_redirects=False).status_code == 302
+
+
+def test_upload_pieces_survive_drops_repeats_and_short_bodies(site: dict[str, object]) -> None:
+    base = str(site["base"])
+    owner = _owner_session(base)
+    r = owner.post(base + "/api/phones", json={"name": "Phone A"})
+    phone = {"Authorization": "Bearer " + json.loads(r.json()["pairing"])["token"]}
+    data = bytes(range(256)) * 40  # 10,240 bytes
+    r = requests.post(base + "/api/phone/uploads", headers=phone, json={
+        "rec_uid": "drops", "letter": "A", "name": "a.mp4", "size": len(data), "fps": 30, "expected_cameras": 1,
+    })
+    uid = r.json()["upload"]["id"]
+    url = f"{base}/api/phone/uploads/{uid}"
+
+    def put(offset: int, body: bytes, declared: int | None = None) -> requests.Response:
+        h = {**phone, "X-Chunk-Length": str(len(body) if declared is None else declared)}
+        return requests.put(f"{url}?offset={offset}", headers=h, data=body)
+
+    # A piece cut short in transit is refused and nothing is stored.
+    assert put(0, data[:3000], declared=4096).status_code == 400
+    assert requests.get(url, headers=phone).json()["received"] == 0
+    assert put(0, data[:4096]).json()["received"] == 4096
+    # The same piece again (its reply was lost) is acknowledged without being written twice.
+    assert put(0, data[:4096]).json()["received"] == 4096
+    # A piece from the wrong place is told where to carry on.
+    r = put(8192, data[8192:])
+    assert r.status_code == 409 and r.json()["received"] == 4096
+    # A piece that runs past the end is refused.
+    assert put(4096, data[4096:] + b"xx").status_code == 400
+    assert put(4096, data[4096:]).json() == {"received": len(data), "status": "ready"}
+    stored = Path(str(site["storage"])) / "uploads" / f"{uid}.bin"
+    assert stored.read_bytes() == data

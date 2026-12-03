@@ -96,24 +96,51 @@ function append_chunk(string $file, int $offset, int $total): int
     if (strlen($data) > CHUNK_LIMIT) {
         fail('Chunk too large.', 413);
     }
+    // A piece that arrived cut short (the connection dropped mid-send) is refused, never stored.
+    $declared = $_SERVER['HTTP_X_CHUNK_LENGTH'] ?? null;
+    if ($declared !== null && (int) $declared !== strlen($data)) {
+        fail('The piece arrived incomplete; send it again.', 400);
+    }
+    if ($offset + strlen($data) > $total) {
+        fail('The piece runs past the end of the file.', 400);
+    }
     $dir = dirname($file);
     if (!is_dir($dir)) {
         mkdir($dir, 0775, true);
     }
-    $current = is_file($file) ? filesize($file) : 0;
-    if ($offset === 0 && $current > 0) {
-        unlink($file);
-        $current = 0;
+    // One writer at a time per file, so a retried piece and a late original cannot interleave.
+    $fh = fopen($file, 'cb');
+    if ($fh === false || !flock($fh, LOCK_EX)) {
+        fail('The upload is busy; try again.', 503);
     }
-    if ($offset !== $current) {
-        // Resume support: tell the sender where to continue.
-        json_out(['received' => $current, 'resume' => true], 409);
+    try {
+        clearstatcache(true, $file);
+        $current = (int) filesize($file);
+        // A piece the server already holds (a retry after a lost reply) is acknowledged, not rewritten.
+        if ($offset < $current && $offset + strlen($data) <= $current && strlen($data) > 0) {
+            return $current;
+        }
+        if ($offset === 0 && $current > 0) {
+            ftruncate($fh, 0);
+            $current = 0;
+        }
+        if ($offset !== $current) {
+            // Resume support: tell the sender where to continue.
+            json_out(['received' => $current, 'resume' => true], 409);
+        }
+        fseek($fh, $current);
+        $written = fwrite($fh, $data);
+        fflush($fh);
+        if ($written !== strlen($data)) {
+            ftruncate($fh, $current);
+            fail('The server could not store the piece; send it again.', 507);
+        }
+        clearstatcache(true, $file);
+        return (int) filesize($file);
+    } finally {
+        flock($fh, LOCK_UN);
+        fclose($fh);
     }
-    $fh = fopen($file, 'ab');
-    fwrite($fh, $data);
-    fclose($fh);
-    clearstatcache(true, $file);
-    return (int) filesize($file);
 }
 
 function user_api(string $route, string $method): never
@@ -364,6 +391,11 @@ function user_api(string $route, string $method): never
     }
 
     // Workers
+    // The live monitor on the laptop joins the camera pages' rig link to watch and start takes.
+    if ($route === 'monitor/peer' && $method === 'POST') {
+        peer_poll(0, 'Monitor', body_json());
+    }
+
     if ($route === 'workers') {
         $rows = $db->query('SELECT * FROM workers ORDER BY last_seen DESC')->fetchAll();
         $out = array_map(fn ($r) => [
@@ -731,7 +763,7 @@ function phone_api(string $route, string $method): never
     }
 
     if ($route === 'peer' && $method === 'POST') {
-        peer_poll($phone, $in);
+        peer_poll((int) $phone['id'], (string) $phone['name'], $in);
     }
 
     // Register (or update) a recording, then open an upload slot for this phone's camera.
@@ -808,9 +840,11 @@ function phone_api(string $route, string $method): never
 
 /**
  * One poll of the camera page's rig link: announce this page, send WebRTC signals to other pages,
- * and collect the ones addressed to it. The page that joined first is the clock reference.
+ * and collect the ones addressed to it. The camera page that joined first is the clock reference.
+ * The dashboard's monitor joins with phone id 0: it watches the feeds and starts and stops takes,
+ * and never becomes the clock reference.
  */
-function peer_poll(array $phone, array $in): never
+function peer_poll(int $phoneId, string $name, array $in): never
 {
     $session = (string) ($in['session'] ?? '');
     if (!preg_match('/^[a-f0-9]{16,64}$/', $session)) {
@@ -823,7 +857,7 @@ function peer_poll(array $phone, array $in): never
     $db->prepare(
         'INSERT INTO peer_sessions (session, phone_id, name, joined_at, seen_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(session) DO UPDATE SET seen_at = excluded.seen_at'
-    )->execute([$session, (int) $phone['id'], (string) $phone['name'], $t, $t]);
+    )->execute([$session, $phoneId, $name, $t, $t]);
 
     $live = $db->query('SELECT session FROM peer_sessions')->fetchAll(PDO::FETCH_COLUMN);
     $signals = is_array($in['signals'] ?? null) ? array_slice($in['signals'], 0, PEER_SIGNALS_PER_POLL) : [];
@@ -839,7 +873,8 @@ function peer_poll(array $phone, array $in): never
         $insert->execute([$to, $session, $body, $t]);
     }
 
-    $peers = $db->query('SELECT session, name, joined_at FROM peer_sessions ORDER BY joined_at, session')->fetchAll();
+    $peers = $db->query('SELECT session, phone_id, name, joined_at FROM peer_sessions ORDER BY joined_at, session')->fetchAll();
+    $cameras = array_values(array_filter($peers, fn ($p) => (int) $p['phone_id'] !== 0));
     $inbox = $db->prepare('SELECT id, from_session, body FROM peer_signals WHERE to_session = ? ORDER BY id');
     $inbox->execute([$session]);
     $rows = $inbox->fetchAll();
@@ -849,11 +884,12 @@ function peer_poll(array $phone, array $in): never
     }
     json_out([
         'self' => $session,
-        'reference' => $peers[0]['session'] ?? $session,
+        'reference' => $cameras[0]['session'] ?? $session,
         'peers' => array_map(fn ($p) => [
             'session' => $p['session'],
             'name' => $p['name'],
             'joined_at' => (float) $p['joined_at'],
+            'monitor' => (int) $p['phone_id'] === 0,
         ], $peers),
         'inbox' => array_map(fn ($r) => ['from' => $r['from_session'], 'data' => json_decode($r['body'], true)], $rows),
     ]);

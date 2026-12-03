@@ -456,7 +456,7 @@ async function teamPage() {
             <span class="muted when">added ${esc(fmtDate(p.created_at))}</span>
             <button class="btn ghost sm danger" data-phone-remove="${p.id}" data-name="${esc(p.name)}">Revoke</button>
           </div>`).join('') : '<p class="muted">No phones yet.</p>'}</div>
-        <div style="margin-top:12px"><button class="btn primary" id="add-phone">Add a phone</button></div>
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="add-phone">Add a phone</button><a class="btn" href="/monitor" target="_blank" rel="noopener">Live cameras</a></div>
       </div>`;
     body.querySelector('#add-phone').onclick = async () => {
       const name = prompt('Name this phone', 'Phone ' + String.fromCharCode(65 + phones.length));

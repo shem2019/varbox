@@ -11,6 +11,8 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap">
 <link rel="stylesheet" href="<?= asset('varbox.css') ?>">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/assets/camera.webmanifest">
+<link rel="apple-touch-icon" href="/assets/camera-icon-192.png">
 <style>
   body { background: var(--stage); color: #eceef3; min-height: 100dvh; margin: 0; }
   .cam { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; display: grid; gap: 12px; }
@@ -52,6 +54,7 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
       <a class="brand" href="/"><img src="/assets/icon.svg" alt="">VAR Box Camera</a>
       <span id="who">…</span>
     </div>
+    <button id="install" type="button" hidden style="width:100%;padding:14px;border-radius:12px;border:0;background:#4f8cff;color:#fff;font:700 18px var(--display);letter-spacing:.06em;text-transform:uppercase">Install VAR Box Camera on this phone</button>
     <div id="note" class="note" hidden></div>
     <div id="sync" class="sync">Measuring the clock…</div>
     <div class="stage">
@@ -67,7 +70,7 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
         <input id="take" autocapitalize="none" spellcheck="false" maxlength="60">
       </label>
       <label>Quality
-        <select id="res"><option value="1080">1080p</option><option value="720">720p</option></select>
+        <select id="res"><option value="2160">2160p</option><option value="1440">1440p</option><option value="1080" selected>1080p</option><option value="720">720p</option><option value="480">480p</option></select>
       </label>
       <label>Frame rate
         <select id="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select>

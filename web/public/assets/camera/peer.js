@@ -63,6 +63,21 @@ export class RigClock {
     this.failures = 0;
     this.startedAt = localNow();
     this.lastPeerOk = 0;
+    this.onCommand = null; // set by camera.js: signals from the laptop monitor
+  }
+
+  /** Camera pages only; the laptop monitor is listed in peers but never takes part in the clock. */
+  get cameras() {
+    return this.peers.filter((p) => !p.monitor);
+  }
+
+  get monitors() {
+    return this.peers.filter((p) => p.monitor);
+  }
+
+  /** Queue a signal for another page; it goes out with the next poll. */
+  send(to, data) {
+    this.outbox.push({ to, data });
   }
 
   get ready() {
@@ -188,6 +203,10 @@ export class RigClock {
 
   async onSignal(from, data) {
     if (!data || typeof data !== 'object') return;
+    if (this.onCommand && ['watch', 'unwatch', 'record', 'stop', 'hello'].includes(data.type)) {
+      await this.onCommand(from, data);
+      return;
+    }
     if (data.type === 'offer' && this.mode === 'reference') await this.answer(from, data.sdp);
     if (data.type === 'answer' && this.link && this.link.target === from && !this.link.answered) {
       this.link.answered = true;
