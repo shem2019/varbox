@@ -66,7 +66,7 @@ function addCard(p) {
   el.innerHTML = `
     <div class="video"><video playsinline muted autoplay></video><div class="off"></div><span class="rec" hidden></span>
       <div class="tools"><button data-act="rotate" title="Turn the view a quarter turn">⟳ Rotate</button><button data-act="full">⛶ Full screen</button></div></div>
-    <div class="info"><h3></h3><div class="clock"></div><div class="line"></div><div class="space"></div><div class="up"></div></div>
+    <div class="info"><h3></h3><div class="clock"></div><div class="line"></div><div class="space"></div><div class="up"></div><div class="take"></div></div>
     <div class="actions">
       <label class="lt">Camera <select data-act="letter">${'ABCDEF'.split('').map((l) => `<option>${l}</option>`).join('')}</select></label>
       <button data-act="watch">Watch</button>
@@ -127,7 +127,19 @@ function render(id) {
     space.className = 'space ' + (mins < 3 ? 'bad' : 'good');
   } else space.textContent = s.storage || '';
   const up = s.uploads_pending ? `${s.uploads_pending} take(s) still to upload` : s.uploads_done ? `All takes uploaded (${s.uploads_done})` : '';
-  el.querySelector('.up').textContent = [s.stats, up].filter(Boolean).join(' · ');
+  el.querySelector('.up').textContent = [s.recording ? s.stats : '', up].filter(Boolean).join(' · ');
+  // Each take's report: frames against what its length should hold, so a short file shows why.
+  const lt = s.last_take;
+  const rep = el.querySelector('.take');
+  if (lt) {
+    const expected = lt.seconds * lt.fps;
+    const got = expected ? lt.frames / expected : 1;
+    const bad = got < 0.85 || lt.error || lt.interrupted;
+    rep.className = 'take ' + (bad ? 'bad' : 'good');
+    rep.textContent = `Last take: ${lt.seconds} s, ${lt.frames} frames (${expected ? Math.round(got * 100) : 100}% of ${lt.fps} fps), ${mb(lt.size)} MB`
+      + (lt.dropped ? ` · ${lt.dropped} dropped` : '') + (lt.resized ? ` · ${lt.resized} refitted after the picture changed shape` : '')
+      + (lt.interrupted ? ' · cut short: the phone left the camera page' : '') + (lt.error ? ` · ${lt.error}` : '');
+  } else rep.textContent = s.error ? 'Recording problem: ' + s.error : '';
   el.querySelector('.ups').innerHTML = (s.uploads || []).slice().reverse().map((u) => {
     const pct = u.size ? Math.floor((u.sent * 100) / u.size) : 0;
     let right;

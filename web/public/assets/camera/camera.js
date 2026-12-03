@@ -228,7 +228,8 @@ async function onMonitorCommand(from, data) {
       params.encodings[0].scaleResolutionDownBy = Math.max(1, h / 360);
       params.encodings[0].maxBitrate = 600000;
       params.encodings[0].maxFramerate = 15;
-      sender.setParameters(params).catch(() => {});
+      await sender.setParameters(params).catch(() => {});
+      if (state.recording) setFeedLight(true);
     }
     await new Promise((resolve) => {
       if (pc.iceGatheringState === 'complete') return resolve();
@@ -284,6 +285,8 @@ function sendStatus(now = false) {
     supports: state.supports || [],
     screen_on: Boolean(state.screenLock && !state.screenLock.released),
     landscape_locked: Boolean(state.landscapeLocked),
+    last_take: state.lastTake || null,
+    error: state.lastError || null,
     res: $('#res').value,
     fps: Number($('#fps').value),
     bitrate: BITRATE[`${$('#res').value}-${$('#fps').value}`] || 0,
@@ -349,6 +352,25 @@ async function openCamera() {
   await video.play().catch(() => {});
   renderSettings();
   await reconnectWatchers();
+}
+
+/**
+ * The live feed shares the phone's video encoder with the recording. During a take it drops to a
+ * thumbnail (240p, 5 fps) so the recording keeps every frame; it returns to full after.
+ */
+function setFeedLight(light) {
+  for (const pc of watchers.values()) {
+    const sender = pc.getSenders().find((x) => x.track?.kind === 'video');
+    if (!sender) continue;
+    const params = sender.getParameters();
+    if (!params.encodings?.length) continue;
+    const h = sender.track.getSettings().height || 720;
+    const w = sender.track.getSettings().width || 1280;
+    params.encodings[0].scaleResolutionDownBy = Math.max(1, Math.min(w, h) / (light ? 240 : 360));
+    params.encodings[0].maxFramerate = light ? 5 : 15;
+    params.encodings[0].maxBitrate = light ? 150000 : 600000;
+    sender.setParameters(params).catch(() => {});
+  }
 }
 
 /** Point every live feed to the laptop at the current camera track (after a quality change). */
@@ -420,7 +442,7 @@ async function startTake() {
   const name = takeName(p);
   const [width, height] = RES[p.res];
   state.clock.lock();
-  state.take = { name, ...p, startAt: state.clock.now() };
+  state.take = { name, ...p, startAt: state.clock.now(), cameraFps: Math.round(settings.frameRate || p.fps) };
   const worker = new Worker(document.body.dataset.worker, { type: 'module' });
   state.worker = worker;
   worker.onmessage = (e) => onWorker(e.data);
@@ -461,6 +483,8 @@ async function startTake() {
     worker.postMessage(msg);
   }
   state.recording = true;
+  state.lastError = null;
+  setFeedLight(true);
   state.started = performance.now();
   document.body.classList.add('recording');
   $('#record').textContent = 'Stop';
@@ -492,13 +516,16 @@ function onWorker(m) {
   } else if (m.type === 'done') {
     finishTake(m);
   } else if (m.type === 'error') {
+    state.lastError = m.message;
     showNote('Recording problem: ' + m.message, 'warn');
+    sendStatus(true);
   }
 }
 
 function stopTake(interrupted = false) {
   if (!state.recording || state.stopping) return;
   state.stopping = true;
+  if (state.take) state.take.stopAt = state.clock.now();
   state.rvfcActive = false;
   $('#record').textContent = 'Saving…';
   $('#record').disabled = true;
@@ -518,6 +545,13 @@ function finishTake(m) {
   state.worker = null;
   state.recording = false;
   state.stopping = false;
+  setFeedLight(false);
+  const secs = state.take?.startAt ? ((state.take.stopAt || state.clock.now()) - state.take.startAt) / 1000 : 0;
+  state.lastTake = {
+    name: m.name, frames: m.written ?? m.frames, size: m.size, dropped: m.dropped || 0, resized: m.resized || 0,
+    seconds: Math.round(secs * 10) / 10, fps: state.take?.cameraFps || Number($('#fps').value), error: state.lastError,
+    interrupted: Boolean(m.sidecar?.interrupted),
+  };
   document.body.classList.remove('recording');
   $('#record').textContent = 'Record';
   $('#record').disabled = false;
@@ -573,6 +607,8 @@ function renderUploads(status = state.uploader?.status || {}) {
 const isLandscape = () => (screen.orientation?.type || '').startsWith('landscape') || innerWidth > innerHeight;
 
 async function lockLandscape(fromTap = false) {
+  // Turning the screen mid-take would change the picture's shape; only between takes.
+  if (state.recording) return;
   try {
     if (fromTap && !document.fullscreenElement && document.documentElement.requestFullscreen) {
       await document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
@@ -626,8 +662,6 @@ async function boot() {
   setInterval(refreshStorage, 10000);
   lockLandscape(false);
   $('#landscape').onclick = () => lockLandscape(true);
-  // The first touch anywhere also tries, since fullscreen needs a tap.
-  document.addEventListener('pointerdown', () => { if (!state.landscapeLocked) lockLandscape(true); }, { once: true });
   document.addEventListener('fullscreenchange', () => {
     if (!document.fullscreenElement && !matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches) {
       state.landscapeLocked = false;

@@ -56,6 +56,10 @@ async function start(msg) {
     lastRel: -1,
     count: 0,
     dropped: 0,
+    resized: 0,
+    encoderErrors: [],
+    videoChunks: 0,
+    muxErrors: 0,
     reordered: 0,
     firstAudioTs: null,
     firstAudioArrival: null,
@@ -122,7 +126,25 @@ function onVideoFrame(frame, captureLocal, source) {
   t.lastRel = rel;
   t.raw.set(rel, { ts, arrival, metaCapture, captureLocal, source });
   const keyFrame = t.count % Math.max(1, Math.round(t.fps * KEYFRAME_SECONDS)) === 0;
-  const stamped = new VideoFrame(frame, { timestamp: rel });
+  // The encoder is set up for the first frame's size. If the picture changes shape mid-take (the
+  // screen turned), fit the new frame into the original size instead of breaking the encoder.
+  // Camera frames carry no duration, and the muxer refuses a chunk without one: every frame of a
+  // take was dropped from the file, leaving only its audio. Each frame gets its nominal length.
+  const frameUs = Math.round(1e6 / t.fps);
+  let stamped;
+  if (frame.displayWidth !== t.width || frame.displayHeight !== t.height) {
+    t.resized += 1;
+    if (!t.fitCanvas) { t.fitCanvas = new OffscreenCanvas(t.width, t.height); t.fitCtx = t.fitCanvas.getContext('2d'); }
+    const k = Math.min(t.width / frame.displayWidth, t.height / frame.displayHeight);
+    const w = frame.displayWidth * k;
+    const h = frame.displayHeight * k;
+    t.fitCtx.fillStyle = '#000';
+    t.fitCtx.fillRect(0, 0, t.width, t.height);
+    t.fitCtx.drawImage(frame, (t.width - w) / 2, (t.height - h) / 2, w, h);
+    stamped = new VideoFrame(t.fitCanvas, { timestamp: rel, duration: frameUs });
+  } else {
+    stamped = new VideoFrame(frame, { timestamp: rel, duration: frameUs });
+  }
   frame.close();
   t.count += 1;
   t.videoReady.then(() => {
@@ -145,7 +167,7 @@ function initVideo(width, height) {
         if (rec) t.frames.push(rec);
         addVideo(chunk, meta);
       },
-      error: (err) => self.postMessage({ type: 'error', message: 'Video encoder: ' + err.message }),
+      error: (err) => { t.encoderErrors.push(String(err.message)); self.postMessage({ type: 'error', message: 'Video encoder: ' + err.message }); },
     });
     t.encoder.configure(config);
   })();
@@ -156,7 +178,22 @@ function initVideo(width, height) {
 function addVideo(chunk, meta) {
   const t = take;
   if (!ensureMuxer(false)) { t.pendingVideo.push([chunk, meta]); return; }
-  t.muxer.addVideoChunk(chunk, meta);
+  try {
+    t.muxer.addVideoChunk(chunk, meta, undefined, undefined);
+    t.videoChunks += 1;
+  } catch (err) {
+    // A frame the file refuses is a broken take; say so on the phone and the laptop at once.
+    t.muxErrors += 1;
+    if (t.muxErrors === 1) {
+      t.encoderErrors.push('File writer: ' + String(err?.message || err));
+      self.postMessage({ type: 'error', message: 'Video is not being saved: ' + String(err?.message || err) });
+    }
+    return;
+  }
+  if (!t.videoInFile) {
+    t.videoInFile = true;
+    if (t.audioCodec) for (const [c, m] of t.pendingAudio.splice(0)) t.muxer.addAudioChunk(c, m);
+  }
   maybeWriteSidecar();
 }
 
@@ -199,7 +236,10 @@ async function initAudio(info) {
       t.audioCodec = mux;
       t.audioEncoder = new AudioEncoder({
         output: (chunk, meta) => {
-          if (!ensureMuxer(false)) { t.pendingAudio.push([chunk, meta]); return; }
+          // Audio waits for the first video frame: the file's track list is written with the first
+          // fragment and names only tracks that hold data by then, so audio arriving first left
+          // the video out of the file entirely.
+          if (!ensureMuxer(false) || !t.videoInFile) { t.pendingAudio.push([chunk, meta]); return; }
           t.muxer.addAudioChunk(chunk, meta);
         },
         error: () => { t.audioEncoder = null; },
@@ -239,8 +279,8 @@ function ensureMuxer(timedOut) {
     firstTimestampBehavior: 'cross-track-offset',
   });
   if (!withAudio) t.audioEncoder = null;
-  for (const [c, m] of t.pendingVideo.splice(0)) t.muxer.addVideoChunk(c, m);
-  if (withAudio) for (const [c, m] of t.pendingAudio.splice(0)) t.muxer.addAudioChunk(c, m);
+  for (const [c, m] of t.pendingVideo.splice(0)) { t.muxer.addVideoChunk(c, m); t.videoInFile = true; t.videoChunks += 1; }
+  if (withAudio && t.videoInFile) for (const [c, m] of t.pendingAudio.splice(0)) t.muxer.addAudioChunk(c, m);
   return true;
 }
 
@@ -254,6 +294,7 @@ async function stop(interrupted) {
     if (t.audioReady) await t.audioReady;
     if (t.audioEncoder && t.audioEncoder.state === 'configured') await t.audioEncoder.flush();
     ensureMuxer(true);
+    if (t.muxer && t.audioCodec && t.pendingAudio.length) for (const [c, m] of t.pendingAudio.splice(0)) t.muxer.addAudioChunk(c, m);
     t.muxer?.finalize();
   } finally {
     t.file.flush();
@@ -261,7 +302,7 @@ async function stop(interrupted) {
     const sidecar = buildSidecar(interrupted);
     writeSidecar(sidecar);
     t.sidecarFile.close();
-    self.postMessage({ type: 'done', name: t.name, size: t.size, frames: t.frames.length, sidecar });
+    self.postMessage({ type: 'done', name: t.name, size: t.size, frames: t.frames.length, written: t.videoChunks, dropped: t.dropped, resized: t.resized, sidecar });
     take = null;
   }
 }
@@ -274,7 +315,7 @@ function maybeWriteSidecar() {
   t.file.flush();
   // Written as the take runs, marked interrupted, so a page killed mid-take still leaves usable times.
   writeSidecar(buildSidecar(true));
-  self.postMessage({ type: 'progress', frames: t.frames.length, size: t.size, dropped: t.dropped });
+  self.postMessage({ type: 'progress', frames: t.frames.length, size: t.size, dropped: t.dropped, resized: t.resized });
 }
 
 function writeSidecar(sidecar) {
@@ -370,6 +411,9 @@ function buildSidecar(interrupted) {
     capture_lag_ms: lag,
     encoder: { video: t.codec, audio: t.audioCodec || null, bitrate: t.bitrate },
     dropped_frames: t.dropped,
+    resized_frames: t.resized,
+    video_chunks_written: t.videoChunks,
+    encoder_errors: t.encoderErrors,
     reordered_timestamps: t.reordered,
     interrupted,
     frames,
