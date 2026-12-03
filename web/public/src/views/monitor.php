@@ -10,7 +10,7 @@
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
 <style>
   body { background: var(--stage); color: #eceef3; min-height: 100dvh; margin: 0; font-family: var(--body); }
-  .wrap { max-width: 1400px; margin: 0 auto; padding: 16px 20px 40px; display: grid; gap: 14px; }
+  .wrap { max-width: none; margin: 0 auto; padding: 16px 20px 40px; display: grid; gap: 14px; }
   .top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   .brand { display: inline-flex; align-items: center; gap: 8px; font: 800 22px/1 var(--display); letter-spacing: .06em; text-transform: uppercase; color: inherit; text-decoration: none; }
   .brand img { width: 26px; height: 26px; }
@@ -32,12 +32,20 @@
   button:disabled { opacity: .45; cursor: default; }
   #rec { background: #f0566a; color: #fff; }
   #stopall { background: #eceef3; color: #12151c; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 620px), 1fr)); gap: 14px; }
   .card { background: #171a21; border-radius: var(--radius); overflow: hidden; display: grid; animation: pop .35s ease-out; }
   .card.recording { outline: 3px solid #f0566a; }
   @keyframes pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
-  .video { position: relative; background: #000; aspect-ratio: 16 / 9; }
+  .video { position: relative; background: #000; aspect-ratio: 16 / 9; container-type: size; overflow: hidden; }
   .video video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  /* A phone held sideways sends a portrait picture; turn it upright for viewing. */
+  .video.r90 video, .video.r270 video { position: absolute; top: 50%; left: 50%; width: 100cqh; height: 100cqw; }
+  .video.r90 video { transform: translate(-50%, -50%) rotate(90deg); }
+  .video.r270 video { transform: translate(-50%, -50%) rotate(-90deg); }
+  .video.r180 video { transform: rotate(180deg); }
+  .video:fullscreen { aspect-ratio: auto; width: 100vw; height: 100vh; }
+  .video .tools { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+  .video .tools button { font-size: 13px; padding: 7px 10px; background: rgba(0,0,0,.6); }
   .video .off { position: absolute; inset: 0; display: grid; place-items: center; color: #848b9b; font-size: 14px; text-align: center; padding: 12px; }
   .video .rec { position: absolute; top: 10px; left: 10px; background: #f0566a; color: #fff; font: 600 14px/1 var(--mono); padding: 6px 8px; border-radius: 6px; }
   .info { padding: 10px 12px; display: grid; gap: 6px; font-size: 13px; color: #b2b8c6; }

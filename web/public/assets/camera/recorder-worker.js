@@ -230,7 +230,9 @@ function ensureMuxer(timedOut) {
       },
       chunked: true,
     }),
-    video: { codec: 'avc', width: t.width, height: t.height, frameRate: t.fps },
+    // A phone filming sideways with its screen upright records a sideways picture; the turn the
+    // laptop chose goes in the file's display matrix, which players and OpenCV apply.
+    video: { codec: 'avc', width: t.width, height: t.height, frameRate: t.fps, rotation: [0, 90, 180, 270].includes(t.meta.rotation) ? t.meta.rotation : 0 },
     audio: withAudio ? { codec: t.audioCodec, ...t.audioInfo } : undefined,
     fastStart: 'fragmented',
     minFragmentDuration: 1,

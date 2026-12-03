@@ -64,7 +64,8 @@ function addCard(p) {
   const el = document.createElement('div');
   el.className = 'card';
   el.innerHTML = `
-    <div class="video"><video playsinline muted autoplay></video><div class="off"></div><span class="rec" hidden></span></div>
+    <div class="video"><video playsinline muted autoplay></video><div class="off"></div><span class="rec" hidden></span>
+      <div class="tools"><button data-act="rotate" title="Turn the view a quarter turn">⟳ Rotate</button><button data-act="full">⛶ Full screen</button></div></div>
     <div class="info"><h3></h3><div class="clock"></div><div class="line"></div><div class="space"></div><div class="up"></div></div>
     <div class="actions">
       <label class="lt">Camera <select data-act="letter">${'ABCDEF'.split('').map((l) => `<option>${l}</option>`).join('')}</select></label>
@@ -79,8 +80,16 @@ function addCard(p) {
     const act = e.target.dataset?.act;
     if (act === 'watch') watch(p.session);
     if (act === 'unwatch') unwatch(p.session);
-    if (act === 'record') send(p.session, { type: 'record', take: $('#take').value.trim(), letter: cams.get(p.session)?.letter, ...chosenQuality() });
+    if (act === 'record') {
+      const c = cams.get(p.session);
+      send(p.session, { type: 'record', take: $('#take').value.trim(), letter: c?.letter, rotation: c ? viewTurn(c) : 0, ...chosenQuality() });
+    }
     if (act === 'retry') send(p.session, { type: 'retry' });
+    if (act === 'rotate') rotateView(p.session);
+    if (act === 'full') {
+      const v = el.querySelector('.video');
+      if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen?.();
+    }
     if (act === 'stop') send(p.session, { type: 'stop' });
   };
   el.querySelector('[data-act=letter]').onchange = (e) => setLetter(p.session, e.target.value);
@@ -150,6 +159,9 @@ function render(id) {
   el.querySelector('[data-act=record]').disabled = Boolean(s.recording) || s.can_record === false;
   el.querySelector('[data-act=stop]').disabled = !s.recording || s.stopping;
   el.querySelector('[data-act=retry]').disabled = !s.uploads_pending;
+  const turn = viewTurn(cam);
+  const box = el.querySelector('.video');
+  for (const r of [90, 180, 270]) box.classList.toggle('r' + r, turn === r);
   const ls = el.querySelector('[data-act=letter]');
   if (cam.letter && document.activeElement !== ls) ls.value = cam.letter;
   ls.disabled = Boolean(s.recording);
@@ -162,6 +174,24 @@ function render(id) {
 // whose letter or quality differs from the laptop's is set again, between takes.
 
 const LETTERS_KEY = 'varbox.monitor.letters';
+const ROTATE_KEY = 'varbox.monitor.rotation';
+const savedRotation = () => { try { return JSON.parse(localStorage.getItem(ROTATE_KEY) || '{}'); } catch (err) { return {}; } };
+
+/** The view's turn for a phone: the one chosen, else upright for a portrait picture. */
+function viewTurn(cam) {
+  const chosen = savedRotation()[cam.name];
+  if (typeof chosen === 'number') return chosen;
+  const a = cam.status?.actual || {};
+  return a.height > a.width ? 270 : 0;
+}
+
+function rotateView(id) {
+  const cam = cams.get(id);
+  if (!cam) return;
+  const next = (viewTurn(cam) + 90) % 360;
+  localStorage.setItem(ROTATE_KEY, JSON.stringify({ ...savedRotation(), [cam.name]: next }));
+  render(id);
+}
 const savedLetters = () => { try { return JSON.parse(localStorage.getItem(LETTERS_KEY) || '{}'); } catch (err) { return {}; } };
 
 function setLetter(id, letter) {
@@ -289,7 +319,7 @@ $('#rec').onclick = () => {
   const take = $('#take').value.trim();
   if (!take) { $('#take').focus(); return; }
   const q = chosenQuality();
-  for (const [id, cam] of cams) send(id, { type: 'record', take, letter: cam.letter, ...q });
+  for (const [id, cam] of cams) send(id, { type: 'record', take, letter: cam.letter, rotation: viewTurn(cam), ...q });
   flush();
 };
 $('#stopall').onclick = () => { for (const id of cams.keys()) send(id, { type: 'stop' }); flush(); };

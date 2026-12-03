@@ -255,6 +255,7 @@ async function onMonitorCommand(from, data) {
   } else if (data.type === 'record') {
     if (typeof data.take === 'string' && data.take.trim()) $('#take').value = data.take.trim().slice(0, 60);
     if (!state.recording && /^[A-F]$/.test(data.letter || '')) $('#letter').value = data.letter;
+    if (!state.recording) state.rotation = [0, 90, 180, 270].includes(data.rotation) ? data.rotation : 0;
     if (!state.recording && data.res) {
       const ok = await applyQuality(data.res, data.fps).catch(() => false);
       if (!ok) { showNote(`This phone cannot record ${data.res}p at ${data.fps} fps.`, 'warn'); sendStatus(true); return; }
@@ -434,6 +435,7 @@ async function startTake() {
     settings: { width, height, fps: p.fps },
     applied: { ...settings, locked: locks.locked, refused: locks.refused },
     capture_route: route,
+    rotation: state.rotation || 0,
     clock: { mode: state.clock.mode, reference: state.clock.referenceName, reference_session: state.clock.reference },
   };
   const msg = {
