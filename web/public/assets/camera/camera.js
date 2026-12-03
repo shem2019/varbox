@@ -260,6 +260,7 @@ async function onMonitorCommand(from, data) {
 }
 
 function sendStatus(now = false) {
+  if (!state.screenLock || state.screenLock.released) keepScreenOn();
   const c = state.clock;
   if (!c || !c.monitors.length) return;
   if (!now && performance.now() - lastStatus < 2000) return;
@@ -272,6 +273,7 @@ function sendStatus(now = false) {
   const actual = track ? track.getSettings() : {};
   const status = {
     supports: state.supports || [],
+    screen_on: Boolean(state.screenLock && !state.screenLock.released),
     res: $('#res').value,
     fps: Number($('#fps').value),
     bitrate: BITRATE[`${$('#res').value}-${$('#fps').value}`] || 0,
@@ -555,7 +557,11 @@ function renderUploads(status = state.uploader?.status || {}) {
 /** A mounted phone must not lock: that would end a take, pause uploads and drop the feed. */
 async function keepScreenOn() {
   if (state.screenLock && !state.screenLock.released) return;
-  try { state.screenLock = await navigator.wakeLock?.request('screen'); } catch (err) { state.screenLock = null; }
+  try {
+    state.screenLock = await navigator.wakeLock?.request('screen');
+    // The system can drop the lock (battery saver, a call); take it back as soon as the page shows.
+    state.screenLock?.addEventListener('release', () => { if (!document.hidden) setTimeout(keepScreenOn, 1000); });
+  } catch (err) { state.screenLock = null; }
 }
 
 async function boot() {

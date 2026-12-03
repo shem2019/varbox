@@ -95,8 +95,8 @@ function render(id) {
   el.classList.toggle('recording', Boolean(s.recording));
   el.querySelector('h3').textContent = `${s.letter ? 'Camera ' + s.letter + ' · ' : ''}${cam.name}`;
   const clock = el.querySelector('.clock');
-  clock.textContent = s.clock || 'Waiting for the phone to report…';
-  clock.className = 'clock ' + (s.clock ? (s.clock_good ? 'good' : 'bad') : '');
+  clock.textContent = (s.screen_on === false ? '⚠ Screen can sleep: turn off battery saver on this phone and tap its screen. ' : '') + (s.clock || 'Waiting for the phone to report…');
+  clock.className = 'clock ' + (s.clock ? (s.clock_good && s.screen_on !== false ? 'good' : 'bad') : '');
   el.querySelector('.line').textContent = [s.res ? `Set to ${s.res}p ${s.fps} fps` : '', s.settings ? `camera gives ${s.settings}` : '', s.take ? 'take ' + s.take : ''].filter(Boolean).join(' · ');
   const a = s.actual || {};
   if (s.res && a.height) {

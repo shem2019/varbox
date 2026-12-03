@@ -11,7 +11,7 @@ $cameraModules = module_import_map(['camera/camera.js', 'camera/clock.js', 'came
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap">
 <link rel="stylesheet" href="<?= asset('varbox.css') ?>">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="manifest" href="/assets/camera.webmanifest">
+<link rel="manifest" href="/assets/camera-manifest.json">
 <link rel="apple-touch-icon" href="/assets/camera-icon-192.png">
 <style>
   body { background: var(--stage); color: #eceef3; min-height: 100dvh; margin: 0; }
