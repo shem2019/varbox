@@ -355,6 +355,7 @@ def test_laptop_monitor_joins_the_rig_link_without_taking_the_clock(site: dict[s
     bare.cookies = owner.cookies
     assert bare.post(base + "/api/monitor/peer", json={"session": mon}).status_code == 403
     assert owner.get(base + "/monitor").status_code == 200
+    assert 'href="/monitor"' in owner.get(base + "/app").text
     assert requests.get(base + "/monitor", allow_redirects=False).status_code == 302
 
 

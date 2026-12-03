@@ -56,6 +56,7 @@
     <div class="top">
       <a class="brand" href="/app"><img src="/assets/icon.svg" alt="">VAR Box · Live cameras</a>
       <span id="net">Connecting…</span>
+      <a href="/app" style="margin-left:auto;color:#b2b8c6;font-size:14px">← Back to the dashboard</a>
     </div>
     <div class="bar">
       <label>Take (every camera records under this name)
