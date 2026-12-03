@@ -516,11 +516,9 @@ async function gpuPage() {
   const body = main.querySelector('.gpu-body');
   const draw = async () => {
     const { workers, token } = await api('workers');
-    const cmd = `git clone https://github.com/shem2019/varbox.git ~/work/varbox; cd ~/work/varbox && git pull -q \\
-  && read -rsp "Hugging Face token: " HF_TOKEN && echo && export HF_TOKEN \\
-  && bash scripts/gpu/setup.sh && source ~/work/env.sh \\
-  && export VARBOX_WORKER_TOKEN=${token || 'WORKER_TOKEN'} \\
-  && (nohup python -m boxing_analytics.mesh4d.worker serve > ~/work/worker.log 2>&1 &)`;
+    const cmd = `[ -d ~/work/varbox ] || git clone -q https://github.com/shem2019/varbox.git ~/work/varbox
+cd ~/work/varbox && git pull -q && VARBOX_SERVER=${location.origin} \\
+  VARBOX_WORKER_TOKEN=${token || 'WORKER_TOKEN'} bash scripts/gpu/connect.sh`;
     body.innerHTML = `
       <div class="workers" style="margin-bottom:22px">${workers.length ? workers.map((w) => {
         const i = w.info || {};

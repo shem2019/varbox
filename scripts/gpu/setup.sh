@@ -21,8 +21,12 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then SUDO="sudo"; fi
 
 log "System packages"
 if ! command -v ffmpeg >/dev/null || ! ldconfig -p | grep -q libEGL; then
-  $SUDO apt-get update -qq
-  $SUDO apt-get install -y -qq ffmpeg git libgl1 libglib2.0-0 libegl1 libgles2 build-essential ninja-build >/dev/null
+  # Non-interactive, and needrestart only lists services: its restart step can hang on cloud images.
+  APT=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
+       apt-get -o DPkg::Lock::Timeout=600)
+  $SUDO dpkg --configure -a
+  $SUDO "${APT[@]}" update -qq
+  $SUDO "${APT[@]}" install -y -qq ffmpeg git libgl1 libglib2.0-0 libegl1 libgles2 build-essential ninja-build >/dev/null
 fi
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
